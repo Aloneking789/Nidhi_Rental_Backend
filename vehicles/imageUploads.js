@@ -63,6 +63,8 @@ export async function deleteVehicleImages(images = []) {
 
 export function normalizeVehicleFormBody(body) {
   const data = { ...body }
+  if (data.pickupHubId === '') data.pickupHubId = null
+
   for (const field of ['seats', 'doors', 'luggage', 'hourlyPrice', 'dailyPrice', 'eventPrice', 'outstationPrice']) {
     if (data[field] === undefined) continue
     if (data[field] === '' && field !== 'seats') {
@@ -98,4 +100,32 @@ export function normalizeVehicleFormBody(body) {
     }
   }
   return data
+}
+
+export function assertVehiclePayload(body) {
+  if (Object.prototype.hasOwnProperty.call(body, 'city')) {
+    const error = new Error('city is a PickupHub field, not a Vehicle field. Use pickupHubId to associate a vehicle with an existing hub.')
+    error.statusCode = 400
+    throw error
+  }
+}
+
+export async function assertPickupHubExists(prismaClient, body) {
+  const { pickupHubId } = body
+  if (pickupHubId === undefined || pickupHubId === null) return
+  if (typeof pickupHubId !== 'string' || !pickupHubId.trim()) {
+    const error = new Error('pickupHubId must be a valid pickup hub ID')
+    error.statusCode = 400
+    throw error
+  }
+
+  const hub = await prismaClient.pickupHub.findUnique({
+    where: { id: pickupHubId },
+    select: { id: true },
+  })
+  if (!hub) {
+    const error = new Error('pickupHubId must match an existing pickup hub')
+    error.statusCode = 400
+    throw error
+  }
 }

@@ -8,6 +8,8 @@ import { sendBroadcastPushNotification, sendPushNotification } from '../notifica
 
 
 import {
+  assertPickupHubExists,
+  assertVehiclePayload,
   deleteVehicleImages,
   normalizeVehicleFormBody,
   receiveVehicleImages,
@@ -631,6 +633,8 @@ router.get('/vehicles', async (req, res) => {
 
 router.post('/vehicles', receiveVehicleImages, async (req, res) => {
   const body = req.is('multipart/form-data') ? normalizeVehicleFormBody(req.body) : req.body
+  assertVehiclePayload(body)
+  await assertPickupHubExists(prisma, body)
   const { images = [], featureTags = [], ...vehicleData } = body
   const uploadedImages = await uploadVehicleImages(req.files)
 
@@ -655,6 +659,8 @@ router.post('/vehicles', receiveVehicleImages, async (req, res) => {
 
 router.put('/vehicles/:id', receiveVehicleImages, async (req, res) => {
   const body = req.is('multipart/form-data') ? normalizeVehicleFormBody(req.body) : req.body
+  assertVehiclePayload(body)
+  await assertPickupHubExists(prisma, body)
   const { images, featureTags, ...vehicleData } = body
   const uploadedImages = await uploadVehicleImages(req.files)
 

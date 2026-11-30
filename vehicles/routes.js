@@ -2,6 +2,8 @@ import { Router } from 'express'
 import { prisma } from '../database/client.js'
 import { requireAdmin, requireAuth } from '../middleware/auth.js'
 import {
+  assertPickupHubExists,
+  assertVehiclePayload,
   deleteVehicleImages,
   normalizeVehicleFormBody,
   receiveVehicleImages,
@@ -314,6 +316,8 @@ router.get('/:id', async (req, res) => {
 
 router.post('/', requireAuth, requireAdmin, receiveVehicleImages, async (req, res) => {
   const body = req.is('multipart/form-data') ? normalizeVehicleFormBody(req.body) : req.body
+  assertVehiclePayload(body)
+  await assertPickupHubExists(prisma, body)
   const {
     brand, name, model, registrationNumber, category, seats, doors,
     transmission, fuelType, ac, luggage, description,
@@ -352,6 +356,8 @@ router.post('/', requireAuth, requireAdmin, receiveVehicleImages, async (req, re
 
 router.patch('/:id', requireAuth, requireAdmin, receiveVehicleImages, async (req, res) => {
   const body = req.is('multipart/form-data') ? normalizeVehicleFormBody(req.body) : req.body
+  assertVehiclePayload(body)
+  await assertPickupHubExists(prisma, body)
   const { images, ...vehicleData } = body
   const uploadedImages = await uploadVehicleImages(req.files)
 
