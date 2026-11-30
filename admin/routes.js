@@ -6,6 +6,15 @@ import { createToken, requireAdmin, requireAdminOrStaff, requireAuth } from '../
 import { parseBookingPricing } from '../bookings/pricing.js'
 import { sendBroadcastPushNotification, sendPushNotification } from '../notifications/push.js'
 
+
+import {
+  deleteVehicleImages,
+  normalizeVehicleFormBody,
+  receiveVehicleImages,
+  uploadVehicleImages,
+} from '../vehicles/imageUploads.js'
+
+
 const router = Router()
 const bookingStatuses = ['PENDING', 'PAYMENT_PENDING', 'CONFIRMED', 'DRIVER_ASSIGNED', 'READY_FOR_PICKUP', 'ONGOING', 'COMPLETED', 'CANCELLED', 'REFUND_PENDING', 'REFUNDED']
 const changedByTypes = ['ADMIN', 'STAFF']
@@ -620,20 +629,73 @@ router.get('/vehicles', async (req, res) => {
   return res.json({ vehicles })
 })
 
-router.post('/vehicles', async (req, res) => {
-  const { images = [], featureTags = [], ...vehicleData } = req.body
-  const vehicle = await prisma.vehicle.create({ data: { ...vehicleData, images: { create: images.map((url, sortOrder) => ({ url, sortOrder, isPrimary: sortOrder === 0 })) }, features: { create: featureTags.map((name) => ({ name })) } }, include: { images: true, features: true, pickupHub: true } })
-  return res.status(201).json({ vehicle })
+router.post('/vehicles', receiveVehicleImages, async (req, res) => {
+  const body = req.is('multipart/form-data') ? normalizeVehicleFormBody(req.body) : req.body
+  const { images = [], featureTags = [], ...vehicleData } = body
+  const uploadedImages = await uploadVehicleImages(req.files)
+
+  try {
+    const imageUrls = [...images, ...uploadedImages.map(({ url }) => url)]
+    const vehicle = await prisma.vehicle.create({
+      data: {
+        ...vehicleData,
+        images: {
+          create: imageUrls.map((url, sortOrder) => ({ url, sortOrder, isPrimary: sortOrder === 0 })),
+        },
+        features: { create: featureTags.map((name) => ({ name })) },
+      },
+      include: { images: true, features: true, pickupHub: true },
+    })
+    return res.status(201).json({ vehicle })
+  } catch (error) {
+    await deleteVehicleImages(uploadedImages)
+    throw error
+  }
 })
 
-router.put('/vehicles/:id', async (req, res) => {
-  const { images, featureTags, ...vehicleData } = req.body
-  const vehicle = await prisma.$transaction(async (transaction) => {
-    if (images) await transaction.vehicleImage.deleteMany({ where: { vehicleId: req.params.id } })
-    if (featureTags) await transaction.vehicleFeature.deleteMany({ where: { vehicleId: req.params.id } })
-    return transaction.vehicle.update({ where: { id: req.params.id }, data: { ...vehicleData, ...(images && { images: { create: images.map((url, sortOrder) => ({ url, sortOrder, isPrimary: sortOrder === 0 })) } }), ...(featureTags && { features: { create: featureTags.map((name) => ({ name })) } }) }, include: { images: true, features: true, pickupHub: true } })
-  })
-  return res.json({ vehicle })
+router.put('/vehicles/:id', receiveVehicleImages, async (req, res) => {
+  const body = req.is('multipart/form-data') ? normalizeVehicleFormBody(req.body) : req.body
+  const { images, featureTags, ...vehicleData } = body
+  const uploadedImages = await uploadVehicleImages(req.files)
+
+  try {
+    const vehicle = await prisma.$transaction(async (transaction) => {
+      if (images !== undefined) await transaction.vehicleImage.deleteMany({ where: { vehicleId: req.params.id } })
+      if (featureTags !== undefined) await transaction.vehicleFeature.deleteMany({ where: { vehicleId: req.params.id } })
+
+      const currentImages = images === undefined && uploadedImages.length
+        ? await transaction.vehicleImage.findMany({
+          where: { vehicleId: req.params.id },
+          orderBy: { sortOrder: 'desc' },
+          take: 1,
+          select: { sortOrder: true },
+        })
+        : []
+      const firstSortOrder = images === undefined ? (currentImages[0]?.sortOrder ?? -1) + 1 : 0
+      const imageUrls = [...(images || []), ...uploadedImages.map(({ url }) => url)]
+
+      return transaction.vehicle.update({
+        where: { id: req.params.id },
+        data: {
+          ...vehicleData,
+          ...(imageUrls.length && {
+            images: {
+              create: imageUrls.map((url, index) => {
+                const sortOrder = firstSortOrder + index
+                return { url, sortOrder, isPrimary: sortOrder === 0 }
+              }),
+            },
+          }),
+          ...(featureTags !== undefined && { features: { create: featureTags.map((name) => ({ name })) } }),
+        },
+        include: { images: true, features: true, pickupHub: true },
+      })
+    })
+    return res.json({ vehicle })
+  } catch (error) {
+    await deleteVehicleImages(uploadedImages)
+    throw error
+  }
 })
 
 router.delete('/vehicles/:id', async (req, res) => {

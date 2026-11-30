@@ -1,6 +1,12 @@
 import { Router } from 'express'
 import { prisma } from '../database/client.js'
 import { requireAdmin, requireAuth } from '../middleware/auth.js'
+import {
+  deleteVehicleImages,
+  normalizeVehicleFormBody,
+  receiveVehicleImages,
+  uploadVehicleImages,
+} from './imageUploads.js'
 
 const router = Router()
 
@@ -306,12 +312,14 @@ router.get('/:id', async (req, res) => {
   })
 })
 
-router.post('/', requireAuth, requireAdmin, async (req, res) => {
+router.post('/', requireAuth, requireAdmin, receiveVehicleImages, async (req, res) => {
+  const body = req.is('multipart/form-data') ? normalizeVehicleFormBody(req.body) : req.body
   const {
     brand, name, model, registrationNumber, category, seats, doors,
     transmission, fuelType, ac, luggage, description,
     hourlyPrice, dailyPrice, eventPrice, outstationPrice,
-  } = req.body
+    images = [],
+  } = body
 
   if (!brand || !name || !model || !registrationNumber || !category || !seats || !transmission || !fuelType) {
     return res.status(400).json({ message: 'brand, name, model, registrationNumber, category, seats, transmission and fuelType are required' })
@@ -320,23 +328,69 @@ router.post('/', requireAuth, requireAdmin, async (req, res) => {
     return res.status(400).json({ message: 'Invalid vehicle category, transmission or fuel type' })
   }
 
-  const vehicle = await prisma.vehicle.create({
-    data: {
-      brand, name, model, registrationNumber, category, seats, doors,
-      transmission, fuelType, ac: ac ?? true, luggage, description,
-      hourlyPrice, dailyPrice, eventPrice, outstationPrice,
-    },
-  })
+  const uploadedImages = await uploadVehicleImages(req.files)
+  try {
+    const imageUrls = [...images, ...uploadedImages.map(({ url }) => url)]
+    const vehicle = await prisma.vehicle.create({
+      data: {
+        brand, name, model, registrationNumber, category, seats, doors,
+        transmission, fuelType, ac: ac ?? true, luggage, description,
+        hourlyPrice, dailyPrice, eventPrice, outstationPrice,
+        images: {
+          create: imageUrls.map((url, sortOrder) => ({ url, sortOrder, isPrimary: sortOrder === 0 })),
+        },
+      },
+      include: { images: true },
+    })
 
-  return res.status(201).json({ vehicle })
+    return res.status(201).json({ vehicle })
+  } catch (error) {
+    await deleteVehicleImages(uploadedImages)
+    throw error
+  }
 })
 
-router.patch('/:id', requireAuth, requireAdmin, async (req, res) => {
-  const vehicle = await prisma.vehicle.update({
-    where: { id: req.params.id },
-    data: req.body,
-  })
-  return res.json({ vehicle })
+router.patch('/:id', requireAuth, requireAdmin, receiveVehicleImages, async (req, res) => {
+  const body = req.is('multipart/form-data') ? normalizeVehicleFormBody(req.body) : req.body
+  const { images, ...vehicleData } = body
+  const uploadedImages = await uploadVehicleImages(req.files)
+
+  try {
+    const vehicle = await prisma.$transaction(async (transaction) => {
+      if (images !== undefined) await transaction.vehicleImage.deleteMany({ where: { vehicleId: req.params.id } })
+
+      const currentImages = images === undefined && uploadedImages.length
+        ? await transaction.vehicleImage.findMany({
+          where: { vehicleId: req.params.id },
+          orderBy: { sortOrder: 'desc' },
+          take: 1,
+          select: { sortOrder: true },
+        })
+        : []
+      const firstSortOrder = images === undefined ? (currentImages[0]?.sortOrder ?? -1) + 1 : 0
+      const imageUrls = [...(images || []), ...uploadedImages.map(({ url }) => url)]
+
+      return transaction.vehicle.update({
+        where: { id: req.params.id },
+        data: {
+          ...vehicleData,
+          ...(imageUrls.length && {
+            images: {
+              create: imageUrls.map((url, index) => {
+                const sortOrder = firstSortOrder + index
+                return { url, sortOrder, isPrimary: sortOrder === 0 }
+              }),
+            },
+          }),
+        },
+        include: { images: true },
+      })
+    })
+    return res.json({ vehicle })
+  } catch (error) {
+    await deleteVehicleImages(uploadedImages)
+    throw error
+  }
 })
 
 export default router
